@@ -22,6 +22,7 @@ module System.Linux.Ptrace.Syscall (
   ptrace_setfpregs,
   ptrace_setoptions,
   ptrace_geteventmsg,
+  ptrace_set_syscall_nr,
   --ptrace_getsiginfo,
   --ptrace_setsiginfo
 ) where
@@ -241,3 +242,26 @@ ptrace_setsiginfo pid siginfo = ptraceSet 0x4203 pid siginfo
 
 -- On x86_64, get/set the TLS area
 -- ptrace_arch_prctl "works just like arch_prctl except that the arguments are reversed"
+
+-- | Set the syscall number for a traced process.
+-- On aarch64, this uses PTRACE_SETREGSET with NT_ARM_SYSTEM_CALL.
+-- On x86/x86_64, this modifies orig_eax/orig_rax in the register set.
+-- This is typically called at syscall-enter time to suppress or change syscalls.
+#if defined(aarch64_HOST_ARCH)
+ptrace_set_syscall_nr :: CPid -> Int -> IO ()
+ptrace_set_syscall_nr pid scno = alloca $ \scnoPtr -> alloca $ \iovPtr -> do
+  -- The syscall number is stored as a 32-bit value for NT_ARM_SYSTEM_CALL
+  poke scnoPtr (fromIntegral scno :: Word32)
+  poke iovPtr $ Iovec (castPtr scnoPtr) (fromIntegral $ sizeOf (undefined :: Word32))
+  -- PTRACE_SETREGSET = 0x4205, NT_ARM_SYSTEM_CALL = 0x404
+  handlePtraceResult $ c_ptrace 0x4205 pid (intPtrToPtr 0x404) iovPtr
+#else
+ptrace_set_syscall_nr :: CPid -> Int -> IO ()
+ptrace_set_syscall_nr pid scno = do
+  regs <- ptrace_getregs pid
+  let newRegs = case regs of
+        X86 r -> X86 r { orig_eax = fromIntegral scno }
+        X86_64 r -> X86_64 r { orig_rax = fromIntegral scno }
+        _ -> error "ptrace_set_syscall_nr: unsupported architecture"
+  ptrace_setregs pid newRegs
+#endif
