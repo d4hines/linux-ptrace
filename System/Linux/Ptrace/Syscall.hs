@@ -1,4 +1,4 @@
-{-# LANGUAGE ForeignFunctionInterface, GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE ForeignFunctionInterface, GeneralizedNewtypeDeriving, CPP #-}
 
 -- | Note on __behaviour on multi-threaded programs:__
 --
@@ -35,6 +35,9 @@ import Data.Bits
 import Data.List (foldl')
 import Data.Maybe
 import System.Linux.Ptrace.Types
+#if defined(aarch64_HOST_ARCH)
+import System.Linux.Ptrace.AArch64Regs (AArch64Regs)
+#endif
 import System.Posix.Signals (Signal, nullSignal)
 import System.Posix.Types (CPid(..))
 import System.Process
@@ -129,6 +132,54 @@ ptrace_kill :: CPid -> IO ()
 ptrace_kill pid = ptrace2 8 pid
 
 
+#if defined(aarch64_HOST_ARCH)
+-- On aarch64, we must use PTRACE_GETREGSET (0x4204) with NT_PRSTATUS (1)
+-- instead of PTRACE_GETREGS which doesn't exist
+-- See e.g. https://libc-alpha.sourceware.narkive.com/wi53cQ23/compile-error-ptrace-getregs-undeclared-first-use-in-this-function-by-arm64-sdk
+
+-- | Iovec structure for PTRACE_GETREGSET/PTRACE_SETREGSET
+data Iovec = Iovec
+  { iov_base :: Ptr ()
+  , iov_len  :: CSize
+  } deriving (Show)
+
+instance Storable Iovec where
+  sizeOf _ = sizeOf (undefined :: Ptr ()) + sizeOf (undefined :: CSize)
+  alignment _ = alignment (undefined :: Ptr ())
+  peek ptr = do
+    base <- peekByteOff ptr 0
+    len <- peekByteOff ptr (sizeOf (undefined :: Ptr ()))
+    return $ Iovec base len
+  poke ptr (Iovec base len) = do
+    pokeByteOff ptr 0 base
+    pokeByteOff ptr (sizeOf (undefined :: Ptr ())) len
+
+-- See https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/include/uapi/linux/ptrace.h#50
+ptraceGetRegset :: CPid -> IO AArch64Regs
+ptraceGetRegset pid = alloca $ \regsPtr -> alloca $ \iovPtr -> do
+  let regsSize = fromIntegral $ sizeOf (undefined :: AArch64Regs)
+  poke iovPtr $ Iovec (castPtr regsPtr) regsSize
+  -- PTRACE_GETREGSET = 0x4204, NT_PRSTATUS = 1
+  handlePtraceResult $ c_ptrace 0x4204 pid (intPtrToPtr 1) iovPtr
+  peek regsPtr
+
+ptraceSetRegset :: CPid -> AArch64Regs -> IO ()
+ptraceSetRegset pid regs = alloca $ \regsPtr -> alloca $ \iovPtr -> do
+  poke regsPtr regs
+  let regsSize = fromIntegral $ sizeOf (undefined :: AArch64Regs)
+  poke iovPtr $ Iovec (castPtr regsPtr) regsSize
+  -- PTRACE_SETREGSET = 0x4205, NT_PRSTATUS = 1
+  handlePtraceResult $ c_ptrace 0x4205 pid (intPtrToPtr 1) iovPtr
+
+ptrace_getregs :: CPid -> IO Regs
+ptrace_getregs pid = AArch64 `fmap` ptraceGetRegset pid
+
+ptrace_setregs :: CPid -> Regs -> IO ()
+ptrace_setregs pid (AArch64 regs) = ptraceSetRegset pid regs
+ptrace_setregs _ _ = error "ptrace_setregs: non-AArch64 registers on aarch64 platform"
+
+#else
+
 ptrace_getregs :: CPid -> IO Regs
 ptrace_getregs pid | sizeOf (0 :: RemotePtr ()) == 4 = X86 `fmap` ptraceGet 12 pid
                    | sizeOf (0 :: RemotePtr ()) == 8 = X86_64 `fmap` ptraceGet 12 pid
@@ -137,6 +188,8 @@ ptrace_getregs pid | sizeOf (0 :: RemotePtr ()) == 4 = X86 `fmap` ptraceGet 12 p
 ptrace_setregs :: CPid -> Regs -> IO ()
 ptrace_setregs pid (X86 regs) = ptraceSet 13 pid regs
 ptrace_setregs pid (X86_64 regs) = ptraceSet 13 pid regs
+
+#endif
 
 
 ptrace_getfpregs :: CPid -> IO FPRegs

@@ -1,6 +1,6 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
-module System.Linux.Ptrace.Types (Regs(..), X86Regs, X86_64Regs, FPRegs(..), 
+module System.Linux.Ptrace.Types (Regs(..), X86Regs, X86_64Regs, AArch64Regs, FPRegs(..),
   X86_64FPRegs, Cuser_fpregs_struct, Csiginfo_t) where
 
 -- Wrapping of various types.
@@ -10,8 +10,9 @@ import Foreign.Storable
 import System.Linux.Ptrace.X86Regs (X86Regs)
 import System.Linux.Ptrace.X86_64Regs (X86_64Regs)
 import System.Linux.Ptrace.X86_64FPRegs (X86_64FPRegs)
+import System.Linux.Ptrace.AArch64Regs (AArch64Regs)
 
-data Regs = X86 X86Regs | X86_64 X86_64Regs deriving Show
+data Regs = X86 X86Regs | X86_64 X86_64Regs | AArch64 AArch64Regs deriving Show
 
 data FPRegs = X86FP Cuser_fpregs_struct | X86_64FP X86_64FPRegs
 
