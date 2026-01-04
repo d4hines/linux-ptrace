@@ -1,2 +1,4 @@
 cabal.sandbox.config
 dist
+result
+dist-newstyle
